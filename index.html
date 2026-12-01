@@ -4,26 +4,86 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
+    * { box-sizing: border-box; }
     html, body { width: 100%; height: 100%; margin: 0; background: transparent; }
-    .bar { position: fixed; bottom: 0; left: 50%; width: 24px; height: 100vh; transform: translateX(-50%); }
-    .fill { position: absolute; bottom: 0; width: 100%; height: var(--value); background: #FF5555; }
-    .tick { position: absolute; left: -4px; width: 32px; height: 2px; background: #000; }
-    .value-label { position: absolute; right: calc(0% - 6px); bottom: var(--value); transform: translateY(50% + 10px); color: #FFF; font: 16px Arial, sans-serif; white-space: nowrap; }
+    body { display: grid; place-items: center; padding: 8px; font-family: Arial, sans-serif; }
+    .widget { display: grid; gap: 12px; width: 100%; }
+    .row { display: grid; gap: 4px; min-width: 0; }
+    .title { color: #fff; font-size: clamp(10px, 3vw, 14px); font-weight: 700; line-height: 1.1; text-shadow: 0 1px 3px #000; }
+    .track { display: flex; width: 100%; height: clamp(30px, 11vw, 42px); border: 1px solid rgba(0,0,0,.7); border-radius: 7px; overflow: visible; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+    .segment { position: relative; display: flex; flex: 0 0 auto; align-items: center; justify-content: center; min-width: 0; height: 100%; overflow: visible; }
+    .segment span { position: absolute; left: 50%; z-index: 1; transform: translateX(-50%); padding: 0 3px; font-size: clamp(8px, 2.5vw, 13px); font-weight: 700; line-height: 1; white-space: nowrap; }
+    .segment:first-child { border-radius: 6px 0 0 6px; }
+    .segment:last-child { border-radius: 0 6px 6px 0; }
+    .balance-used span, .days-elapsed span { left: 0; transform: none; }
+    .balance-left span, .days-left span { left: auto; right: 0; transform: none; }
+    .balance-used { background: #e53935; color: #fff; }
+    .balance-left { background: #35a853; color: #fff; }
+    .days-elapsed { background: #2878d0; color: #fff; }
+    .days-left { background: #f2cf32; color: #171717; }
+    .status { color: #fff; font: 11px Arial, sans-serif; text-shadow: 0 1px 3px #000; }
   </style>
 </head>
-<body style="--value: 9%">
-  <div class="bar">
-    <div class="fill"></div>
-    <span class="tick" style="bottom: 0%"></span>
-    <span class="tick" style="bottom: 25%"></span>
-    <span class="tick" style="bottom: 50%"></span>
-    <span class="tick" style="bottom: 75%"></span>
-    <span class="tick" style="bottom: 100%"></span>
-    <span class="value-label" id="value-label"></span>
-  </div>
+<body>
+  <main class="widget" aria-live="polite">
+    <section class="row" aria-label="Credit card balance against monthly maximum">
+      <div class="title">Credit card balance</div>
+      <div class="track" id="balance-track">
+        <div class="segment balance-used" id="balance-used"><span id="balance-label">Loading</span></div>
+        <div class="segment balance-left" id="balance-left"><span id="remaining-label"></span></div>
+      </div>
+    </section>
+    <section class="row" aria-label="Progress through the current month">
+      <div class="title" id="month-title">Month</div>
+      <div class="track">
+        <div class="segment days-elapsed" id="days-elapsed"><span id="elapsed-label"></span></div>
+        <div class="segment days-left" id="days-left"><span id="days-left-label"></span></div>
+      </div>
+    </section>
+    <div class="status" id="status"></div>
+  </main>
   <script>
-    document.getElementById("value-label").textContent =
-      getComputedStyle(document.body).getPropertyValue("--value").trim();
+    const money = value => new Intl.NumberFormat("en-US", {style: "currency", currency: "USD", maximumFractionDigits: 2}).format(value);
+
+    function renderMonth() {
+      const now = new Date();
+      const total = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      const elapsed = now.getDate();
+      const remaining = total - elapsed;
+      const elapsedPct = elapsed / total * 100;
+      document.getElementById("month-title").textContent = now.toLocaleDateString("en-US", {month: "long"});
+      document.getElementById("days-elapsed").style.width = `${elapsedPct}%`;
+      document.getElementById("days-left").style.width = `${100 - elapsedPct}%`;
+      document.getElementById("elapsed-label").textContent = `${elapsed} ${elapsed === 1 ? "day" : "days"}`;
+      document.getElementById("days-left-label").textContent = `${remaining} ${remaining === 1 ? "day" : "days"}`;
+    }
+
+    async function renderBalance() {
+      const status = document.getElementById("status");
+      try {
+        const response = await fetch(`./balance.json?v=${Date.now()}`, {cache: "no-store"});
+        if (!response.ok) throw new Error(`Could not load balance.json (${response.status})`);
+        const data = await response.json();
+        const balance = Number(data.balance);
+        const maximum = Number(data.max);
+        if (!Number.isFinite(balance) || !Number.isFinite(maximum) || maximum <= 0) throw new Error("Check balance.json values");
+
+        const used = Math.min(Math.max(balance, 0), maximum);
+        const remaining = Math.max(maximum - balance, 0);
+        const usedPct = used / maximum * 100;
+        document.getElementById("balance-used").style.width = `${usedPct}%`;
+        document.getElementById("balance-left").style.width = `${100 - usedPct}%`;
+        document.getElementById("balance-label").textContent = money(balance);
+        document.getElementById("remaining-label").textContent = money(remaining);
+        status.textContent = balance > maximum ? `${money(balance - maximum)} over monthly maximum` : "";
+      } catch (error) {
+        status.textContent = error.message;
+        document.getElementById("balance-label").textContent = "Balance unavailable";
+      }
+    }
+
+    renderMonth();
+    renderBalance();
   </script>
 </body>
 </html>
