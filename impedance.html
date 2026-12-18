@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Impedance Explorer</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172536; background: #f3f6fa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: clamp(12px, 3vw, 32px); }
+    main { max-width: 960px; margin: auto; background: white; border: 1px solid #d7e0eb;
+      border-radius: 16px; padding: clamp(14px, 3vw, 28px); }
+    h1 { margin: 0 0 4px; font-size: clamp(1.5rem, 4vw, 2.1rem); }
+    .subtitle { color: #52647a; margin: 0 0 18px; }
+    .chart { width: 100%; }
+    #plot { display: block; width: 100%; overflow: visible; }
+    .controls { display: grid; gap: 14px; margin: 18px 0; }
+    .slider-row { display: grid; grid-template-columns: 105px minmax(80px, 1fr) 105px;
+      align-items: center; gap: 12px; }
+    input[type="range"] { width: 100%; accent-color: #1765b5; }
+    output { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    input[type="checkbox"] { accent-color: #1765b5; }
+    button { border: 1px solid #9eafc2; background: white; color: inherit; padding: 7px 15px;
+      border-radius: 7px; cursor: pointer; font: inherit; }
+    button:hover { background: #eaf2fb; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; }
+    .stat { background: #f3f7fc; border-radius: 9px; padding: 12px; }
+    .stat span { display: block; font-size: .84rem; color: #52647a; margin-bottom: 4px; }
+    .note { font-size: .88rem; color: #52647a; margin: 12px 0 0; }
+    @media (max-width: 440px) {
+      .slider-row { grid-template-columns: 1fr auto; gap: 5px 10px; }
+      .slider-row input { grid-column: 1 / -1; grid-row: 2; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Impedance Explorer</h1>
+  <p class="subtitle">Ideal RLC circuits · R = 50 Ω · logarithmic frequency and impedance axes</p>
+  <div class="chart" id="chart">
+    <svg id="plot" role="img" aria-label="Impedance magnitude versus frequency"></svg>
+  </div>
+  <div class="controls">
+    <div class="slider-row">
+      <label for="inductance">Inductance L</label>
+      <input id="inductance" type="range" min="-9000" max="-2000" step="1">
+      <output id="l-value" for="inductance"></output>
+    </div>
+    <div class="slider-row">
+      <label for="capacitance">Capacitance C</label>
+      <input id="capacitance" type="range" min="-15000" max="-6000" step="1">
+      <output id="c-value" for="capacitance"></output>
+    </div>
+    <div class="actions">
+      <label><input id="parallel" type="checkbox"> Parallel RLC</label>
+      <button type="button" id="reset">Reset</button>
+    </div>
+  </div>
+  <section class="stats" aria-label="Circuit measurements">
+    <div class="stat"><span>Resonance frequency</span><output id="f0"></output></div>
+    <div class="stat"><span>Impedance at resonance</span><output id="z0"></output></div>
+    <div class="stat"><span>Phase at resonance</span><output id="phase"></output></div>
+    <div class="stat"><span>Quality factor Q</span><output id="q"></output></div>
+    <div class="stat"><span>3 dB bandwidth</span><output id="bw"></output></div>
+  </section>
+  <p class="note">The dashed line marks resonance when it is within the plotted frequency range.
+    Sliders change L and C logarithmically. In parallel mode, R, L and C are connected across the same two nodes.</p>
+</main>
+<script>
+  "use strict";
+  const R = 50, L_INITIAL = 2.1805e-5, C_INITIAL = 1e-12;
+  const F_MIN = 1e3 / (2 * Math.PI), F_MAX = 1e9 / (2 * Math.PI);
+  const $ = id => document.getElementById(id);
+  const state = { L: L_INITIAL, C: C_INITIAL, parallel: false };
+  const prefixes = ["f", "p", "n", "µ", "m", "", "k", "M", "G", "T"];
+
+  function engineering(value, unit) {
+    if (value === 0) return "0 " + unit;
+    const e = Math.max(-5, Math.min(4, Math.floor(Math.log10(Math.abs(value)) / 3)));
+    return Number((value / 10 ** (3 * e)).toPrecision(5)) + " " + prefixes[e + 5] + unit;
+  }
+  function resonance(L, C) { return 1 / (2 * Math.PI * Math.sqrt(L * C)); }
+  function metrics(L, C, parallel) {
+    return parallel ? { q: R * Math.sqrt(C / L), bw: 1 / (2 * Math.PI * R * C) }
+                    : { q: Math.sqrt(L / C) / R, bw: R / (2 * Math.PI * L) };
+  }
+  function impedance(f, L, C, parallel) {
+    const w = 2 * Math.PI * f;
+    if (!parallel) return { re: R, im: w * L - 1 / (w * C) };
+    const g = 1 / R, b = w * C - 1 / (w * L), d = g * g + b * b;
+    return { re: g / d, im: -b / d };
+  }
+  function magnitude(f, L, C, parallel) {
+    const z = impedance(f, L, C, parallel);
+    return Math.hypot(z.re, z.im);
+  }
+  function frequencies(f0) {
+    const f = Array.from({ length: 1000 }, (_, i) => F_MIN * (F_MAX / F_MIN) ** (i / 999));
+    if (f0 >= F_MIN && f0 <= F_MAX) {
+      f.push(f0);
+      for (let i = 0; i < 250; i++) {
+        const offset = 1e-7 * 10 ** (7 * i / 249);
+        for (const sign of [-1, 1]) {
+          const v = f0 * 10 ** (sign * offset);
+          if (v >= F_MIN && v <= F_MAX) f.push(v);
+        }
+      }
+    }
+    return f.sort((a, b) => a - b);
+  }
+  function tickLabel(v) {
+    const e = Math.floor(Math.log10(v) / 3);
+    const p = { "-5": "f", "-4": "p", "-3": "n", "-2": "µ", "-1": "m",
+      "0": "", "1": "k", "2": "M", "3": "G", "4": "T" }[e];
+    return p === undefined ? v.toExponential(0) : Number((v / 10 ** (3 * e)).toPrecision(3)) + p;
+  }
+  function drawPlot(f0) {
+    const svg = $("plot"), width = Math.max(300, $("chart").clientWidth);
+    const height = Math.max(300, Math.min(460, width * 0.55));
+    const left = 66, right = width - 17, top = 22, bottom = height - 52;
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const fs = frequencies(f0), zs = fs.map(f => magnitude(f, state.L, state.C, state.parallel));
+    let ymin = Math.log10(Math.min(...zs) / 1.3), ymax = Math.log10(Math.max(...zs) * 1.3);
+    if (ymax - ymin < 0.5) {
+      const mid = (ymax + ymin) / 2;
+      ymin = mid - 0.25; ymax = mid + 0.25;
+    }
+    const xmin = Math.log10(F_MIN), xmax = Math.log10(F_MAX);
+    const x = f => left + (Math.log10(f) - xmin) / (xmax - xmin) * (right - left);
+    const y = z => bottom - (Math.log10(z) - ymin) / (ymax - ymin) * (bottom - top);
+    let grid = "", labels = "";
+    const line = (x1, y1, x2, y2, color) =>
+      `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}"/>`;
+    const label = (tx, ty, s, anchor = "middle") =>
+      `<text x="${tx}" y="${ty}" text-anchor="${anchor}" fill="#40536a" font-size="12">${s}</text>`;
+    const xDecadePixels = (right - left) / (xmax - xmin);
+    for (let e = Math.floor(xmin); e <= Math.ceil(xmax); e++) {
+      for (let m = 1; m <= 9; m++) {
+        const f = m * 10 ** e;
+        if (f < F_MIN || f > F_MAX || (m > 1 && xDecadePixels < 45)) continue;
+        grid += line(x(f), top, x(f), bottom, m === 1 ? "#c9d5e3" : "#edf1f6");
+        if (m === 1 && (xDecadePixels >= 45 || e % 2 === 0)) labels += label(x(f), bottom + 18, tickLabel(f));
+      }
+    }
+    const yDecadePixels = (bottom - top) / (ymax - ymin);
+    const yStep = Math.max(1, Math.ceil(32 / yDecadePixels));
+    for (let e = Math.floor(ymin); e <= Math.ceil(ymax); e++) {
+      for (const m of (yDecadePixels > 45 ? [1, 2, 5] : [1])) {
+        const z = m * 10 ** e, ly = Math.log10(z);
+        if (ly < ymin || ly > ymax) continue;
+        if (m === 1 && e % yStep !== 0) continue;
+        grid += line(left, y(z), right, y(z), m === 1 ? "#c9d5e3" : "#edf1f6");
+        if (m === 1 || ymax - ymin < 2) labels += label(left - 8, y(z) + 4, tickLabel(z), "end");
+      }
+    }
+    const path = fs.map((f, i) => `${i ? "L" : "M"}${x(f).toFixed(2)},${y(zs[i]).toFixed(2)}`).join(" ");
+    const marker = f0 >= F_MIN && f0 <= F_MAX
+      ? line(x(f0), top, x(f0), bottom, "#b33939").replace("<line ", '<line stroke-dasharray="5 4" ')
+        + `<circle cx="${x(f0)}" cy="${y(R)}" r="3.5" fill="#b33939"/>` : "";
+    svg.innerHTML = `<defs><clipPath id="plot-clip"><rect x="${left}" y="${top}" width="${right-left}" height="${bottom-top}"/></clipPath></defs>
+      <rect x="${left}" y="${top}" width="${right-left}" height="${bottom-top}" fill="#fff" stroke="#aab9ca"/>
+      ${grid}<g clip-path="url(#plot-clip)"><path d="${path}" fill="none" stroke="#1765b5" stroke-width="2" stroke-linejoin="round"/>${marker}</g>
+      ${labels}
+      <text x="${(left+right)/2}" y="${height-8}" text-anchor="middle" font-size="13" fill="#172536">Frequency (Hz)</text>
+      <text transform="translate(15 ${(top+bottom)/2}) rotate(-90)" text-anchor="middle" font-size="13" fill="#172536">|Z| (Ω)</text>`;
+  }
+  function refresh() {
+    const f0 = resonance(state.L, state.C), result = metrics(state.L, state.C, state.parallel);
+    $("l-value").textContent = engineering(state.L, "H");
+    $("c-value").textContent = engineering(state.C, "F");
+    $("f0").textContent = engineering(f0, "Hz") + (f0 < F_MIN || f0 > F_MAX ? " (off plot)" : "");
+    $("z0").textContent = R + " + j0 Ω";
+    $("phase").textContent = "0°";
+    $("q").textContent = Number(result.q.toPrecision(5));
+    $("bw").textContent = engineering(result.bw, "Hz");
+    drawPlot(f0);
+  }
+  let pending = false;
+  function scheduleRefresh() {
+    if (!pending) {
+      pending = true;
+      requestAnimationFrame(() => { pending = false; refresh(); });
+    }
+  }
+  function reset() {
+    state.L = L_INITIAL; state.C = C_INITIAL; state.parallel = false;
+    $("inductance").value = Math.round(1000 * Math.log10(state.L));
+    $("capacitance").value = Math.round(1000 * Math.log10(state.C));
+    $("parallel").checked = false;
+    scheduleRefresh();
+  }
+  $("inductance").addEventListener("input", e => { state.L = 10 ** (Number(e.target.value) / 1000); scheduleRefresh(); });
+  $("capacitance").addEventListener("input", e => { state.C = 10 ** (Number(e.target.value) / 1000); scheduleRefresh(); });
+  $("parallel").addEventListener("change", e => { state.parallel = e.target.checked; scheduleRefresh(); });
+  $("reset").addEventListener("click", reset);
+  window.addEventListener("resize", scheduleRefresh);
+  reset();
+</script>
+</body>
+</html>
